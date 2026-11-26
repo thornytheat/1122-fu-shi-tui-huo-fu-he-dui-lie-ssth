@@ -4,12 +4,16 @@ from collections import Counter
 import json
 from pathlib import Path
 
-from . import desk_quota, inspection_score, parcel_scan, return_replay, return_signals, shop_identity
+from . import desk_quota, inspection_score, parcel_scan, return_replay, return_signals, route_correction, shop_identity
 
 
 DEFAULT_CAPACITY = 9
 CLOSE = 140
 MODEL_CUTOFF = 102
+RECHECK_CAPACITY = 6
+HIGH_EXPOSURE_CENTS = 40000
+MINIMUM_CLOSED_CASES = 5
+SCHEDULE_BATCH = 'B-NEXT-SHIFT'
 
 
 def load_counter_statement():
@@ -28,6 +32,25 @@ def join_identity(accepted_scans, requests):
         else:
             unmatched.append({'rma': scan['rma'], 'reason': 'NO_DECLARED_AUTHORIZATION'})
     return qualified, unmatched
+
+
+def build_route_parcels(scan_report, requests):
+    """以验包流水为骨架，标注拒收与串线；金额取退款授权，缺失时记 0 不阻断排程。"""
+    amounts = {row['rma']: row['amount'] for row in requests}
+    relayed = set(parcel_scan.inspect_counter_health(scan_report, statement_close=CLOSE)['relayed_labels'])
+    parcels = []
+    for row in scan_report['records']:
+        parcels.append({
+            'rma': row['rma'],
+            'shop': row['shop'],
+            'carrier': row['carrier'],
+            'parcel_key': row['parcel_key'] if row['valid'] else f"{row['carrier'].upper()}:{row['rma']}",
+            'amount': amounts.get(row['rma'], 0),
+            'arrival': row['arrival'],
+            'scan_rejected': not row['valid'],
+            'misrouted': row['valid'] and row['parcel_key'] in relayed,
+        })
+    return parcels
 
 
 def prepare_score_inputs(feature_rows):
@@ -77,8 +100,22 @@ def run(capacity: int | None = None) -> dict:
     requests = [features_by_rma[entry['rma']] | entry | {'score': entry['score'] or 0} for entry in scores['records']]
     desk = desk_quota.evaluate(requests, capacity=capacity if capacity is not None else DEFAULT_CAPACITY)
     replay = return_replay.evaluate(source['settled'], as_of=CLOSE)
+    route_parcels = build_route_parcels(scans, source['requests'])
+    routing = route_correction.evaluate(
+        route_parcels,
+        source['settled'],
+        as_of=CLOSE,
+        recheck_capacity=RECHECK_CAPACITY,
+        high_exposure_cents=HIGH_EXPOSURE_CENTS,
+        minimum_closed=MINIMUM_CLOSED_CASES,
+    )
+    route_parcel_objects = [route_correction.contracts.parse_route_parcel(row) for row in route_parcels]
+    work_orders = route_correction.reconcile_work_orders([], route_parcel_objects, batch_id=SCHEDULE_BATCH)
     rows = compute_rows(source['requests'], linked['records'], scans['records'], desk['records'])
     states = Counter(row['status'] for row in rows)
+    verdict_counts = Counter(item['verdict'] for item in routing['route_board'])
+    manual_routes = verdict_counts.get('人工保留原方案', 0)
+    suspended_routes = verdict_counts.get('整条线路停发', 0)
     summaries = [
         ('验包流水', f'收到 {len(valid_scans)} 笔可检面单，另记录撤回与异常', scans),
         ('换店去重', f"归并到 {len(linked['records'])} 个授权", linked),
@@ -86,6 +123,7 @@ def run(capacity: int | None = None) -> dict:
         ('验包评分', '历史按结算顺序切为训练和校准两段', scores),
         ('复核配额', f"已派件 {states['已派复核']} 单，门店集中度受限", desk),
         ('退货复盘', f"仅复核 {replay['records'][0]['settled']} 单已结单据", replay),
+        ('线路纠偏', f"争议线路先排，停发 {suspended_routes} 条、样本不足转人工 {manual_routes} 条", routing),
     ]
     return {
         'reconciliation': {
@@ -94,6 +132,10 @@ def run(capacity: int | None = None) -> dict:
             'rolling_validation': inspection_score.validate_availability(source['learned'], with_labels_before=MODEL_CUTOFF),
             'staffing_frontier': desk_quota.compare_desk_plans(requests),
             'location_review': return_replay.reconcile_counter_locations(source['settled'],as_of=CLOSE),
+            'route_correction': {'route_board': routing['route_board'], 'store_evidence': routing['store_evidence'],
+                                 'work_orders': work_orders,
+                                 'work_order_totals': route_correction.summarize_ledger(work_orders),
+                                 'recheck_remaining': routing['recheck_remaining']},
         },
         'metrics': {'退货申请': len(rows), '可放行': states['放行推荐'], '本轮复核': states['已派复核'],
                     '人工待处理': states['人工待处理'] + states['资料隔离']},
@@ -102,6 +144,15 @@ def run(capacity: int | None = None) -> dict:
         'rows': rows,
         'series': [{'label': f"{round(item['threshold']*100)}%", 'value': item['missed_cents']/100}
                    for item in replay['records'][1:]],
-        'stages': [{'title': title, 'summary': summary, 'records': record['records'] + (unmatched if title == '换店去重' else []),
-                    'errors': record['errors']} for title, summary, record in summaries],
+        'stages': [
+            {'title': title, 'summary': summary,
+             'records': record['records'] + (unmatched if title == '换店去重' else [])
+             + ([{'kind': 'route_board', **item} for item in record['route_board']]
+                + [{'kind': 'store_evidence', **item} for item in record['store_evidence']]
+                + [{'kind': 'window_exclusion', 'reason': reason, 'count': count}
+                   for reason, count in sorted(record['exclusions'].items())]
+                if title == '线路纠偏' else []),
+             'errors': record['errors']}
+            for title, summary, record in summaries
+        ],
     }

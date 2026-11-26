@@ -12,6 +12,7 @@
 | M4 | 验包评分 | RiskVector处理证据 | `src/returnscope/inspection_score/contracts.py` `src/returnscope/inspection_score/algorithm.py` `src/returnscope/inspection_score/service.py` `src/returnscope/inspection_score/rolling_validation.py` | `tests/test_inspection_score.py` `tests/test_rolling_validation.py` |
 | M5 | 复核配额 | ReviewCandidate处理证据 | `src/returnscope/desk_quota/contracts.py` `src/returnscope/desk_quota/algorithm.py` `src/returnscope/desk_quota/service.py` `src/returnscope/desk_quota/staffing_frontier.py` | `tests/test_desk_quota.py` `tests/test_staffing_frontier.py` |
 | M6 | 退货复盘 | RefundEvidence处理证据 | `src/returnscope/return_replay/contracts.py` `src/returnscope/return_replay/algorithm.py` `src/returnscope/return_replay/service.py` `src/returnscope/return_replay/store_risk_ledger.py` | `tests/test_return_replay.py` `tests/test_store_risk_ledger.py` |
+| M7 | 线路纠偏 | RouteParcel处理证据 | `src/returnscope/route_correction/contracts.py` `src/returnscope/route_correction/algorithm.py` `src/returnscope/route_correction/service.py` `src/returnscope/route_correction/work_order_ledger.py` | `tests/test_route_correction.py` `tests/test_work_order_ledger.py` `tests/test_route_correction_pipeline.py` |
 
 ## 边界登记
 
@@ -28,3 +29,8 @@
 | TRAP-44 | 异常包裹超出历史特征轮廓时转验包 | `src/returnscope/inspection_score/algorithm.py` | `tests/test_inspection_score.py::test_unfamiliar_weight_profile_does_not_auto_release` |
 | TRAP-53 | 异常包裹与正常包裹拼批不影响正常样本概率 | `src/returnscope/inspection_score/algorithm.py` | `tests/test_inspection_score.py::test_batch_composition_cannot_change_score` |
 | TRAP-54 | 变更训练轮次使拟合指纹失效 | `src/returnscope/inspection_score/algorithm.py` | `tests/test_inspection_score.py::test_history_and_hyperparameters_change_version` |
+| TRAP-61 | 拒收/串线线路先排，但只隔离有争议包裹，同线无争议件不连带 | `src/returnscope/route_correction/algorithm.py` | `tests/test_route_correction.py::test_rejected_and_misrouted_routes_are_scheduled_first` |
+| TRAP-62 | 结案样本不足时保留原方案转人工，窗口外未来样本不进入当前评分 | `src/returnscope/route_correction/algorithm.py` | `tests/test_route_correction.py::test_insufficient_cases_keep_original_plan_and_never_read_future_outcomes` |
+| TRAP-63 | 复检容量不足时线路排队，未查清的高额暴露不随线路恢复放行 | `src/returnscope/route_correction/algorithm.py` | `tests/test_route_correction.py::test_unresolved_high_exposure_holds_parcel_and_suspends_route_not_store` |
+| TRAP-64 | 裁决只到门店—承运商线路级，限域继续或整条停发，绝不误停整店 | `src/returnscope/route_correction/algorithm.py` | `tests/test_route_correction.py::test_unresolved_high_exposure_holds_parcel_and_suspends_route_not_store` |
+| TRAP-65 | 同批重跑不新增工单，修正后旧项失效、未完项保留 | `src/returnscope/route_correction/work_order_ledger.py` | `tests/test_work_order_ledger.py::test_corrected_item_supersedes_old_order_while_open_items_remain` |
